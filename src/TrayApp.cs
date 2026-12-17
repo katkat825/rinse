@@ -7,7 +7,7 @@ class TrayApp : ApplicationContext
     readonly MessageWindow messages = new();
     readonly NotifyIcon tray;
     readonly System.Windows.Forms.Timer debounce = new() { Interval = 90 };
-    readonly ToolStripMenuItem undoItem, autoItem, notifyItem, startupItem;
+    readonly ToolStripMenuItem undoItem, autoItem, notifyItem, extensionItem, startupItem;
 
     PanelForm panel;
     string lastWritten;      // text Rinse itself put on the clipboard (so we don't react to our own writes)
@@ -17,6 +17,7 @@ class TrayApp : ApplicationContext
 
     public TrayApp(bool startHidden)
     {
+        Clip.IgnoreExtensionCopies = settings.IgnoreExtensionCopies;
         debounce.Tick += (_, _) => { debounce.Stop(); OnClipboardChanged(); };
         messages.ClipboardChanged += () => { debounce.Stop(); debounce.Start(); };
         messages.HotkeyPressed += ShowPanel;
@@ -27,10 +28,12 @@ class TrayApp : ApplicationContext
         undoItem = new ToolStripMenuItem("Undo last rinse", null, (_, _) => UndoLastRinse()) { Enabled = false };
         autoItem = new ToolStripMenuItem("Auto-rinse copied links", null, (_, _) => { settings.AutoRinse = !settings.AutoRinse; settings.Save(); SyncChecks(); });
         notifyItem = new ToolStripMenuItem("Show a notice when a link is rinsed", null, (_, _) => { settings.Notify = !settings.Notify; settings.Save(); SyncChecks(); });
+        extensionItem = new ToolStripMenuItem("Ignore copies from browser extensions", null, (_, _) => { settings.IgnoreExtensionCopies = !settings.IgnoreExtensionCopies; settings.Save(); SyncChecks(); })
+        { ToolTipText = "Skips passwords copied with a password manager's browser extension (Bitwarden, Dashlane and others)." };
         startupItem = new ToolStripMenuItem("Start with Windows", null, (_, _) => { Settings.StartWithWindows = !Settings.StartWithWindows; SyncChecks(); });
         menu.Items.AddRange(new ToolStripItem[]
         {
-            open, undoItem, new ToolStripSeparator(), autoItem, notifyItem, startupItem,
+            open, undoItem, new ToolStripSeparator(), autoItem, notifyItem, extensionItem, startupItem,
             new ToolStripSeparator(), new ToolStripMenuItem("Quit Rinse", null, (_, _) => Quit()),
         });
         menu.Opening += (_, _) => SyncChecks();
@@ -47,7 +50,7 @@ class TrayApp : ApplicationContext
         SyncChecks();
 
         var current = Clip.GetText();
-        if (current != null && !Clip.IsMarkedPrivate()) history.Add(current);
+        if (current != null && !Clip.ShouldIgnore()) history.Add(current);
 
         if (!startHidden) ShowPanel();
         if (!settings.FirstRunDone)
@@ -65,6 +68,8 @@ class TrayApp : ApplicationContext
     {
         autoItem.Checked = settings.AutoRinse;
         notifyItem.Checked = settings.Notify;
+        extensionItem.Checked = settings.IgnoreExtensionCopies;
+        Clip.IgnoreExtensionCopies = settings.IgnoreExtensionCopies;
         startupItem.Checked = Settings.StartWithWindows;
         panel?.SyncSettings();
     }
@@ -77,7 +82,7 @@ class TrayApp : ApplicationContext
 
     void OnClipboardChanged()
     {
-        if (Clip.IsMarkedPrivate()) return;
+        if (Clip.ShouldIgnore()) return;
         var text = Clip.GetText();
         if (text == null) return;
         if (text == lastWritten) { lastWritten = null; return; }

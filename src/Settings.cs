@@ -7,6 +7,7 @@ class Settings
 {
     public bool AutoRinse { get; set; } = true;
     public bool Notify { get; set; } = true;
+    public bool IgnoreExtensionCopies { get; set; } = true;
     public int LinksRinsed { get; set; }
     public int TrackersRemoved { get; set; }
     public bool FirstRunDone { get; set; }

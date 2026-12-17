@@ -8,7 +8,7 @@ class PanelForm : Form
     readonly TextBox editor;
     readonly ListBox list;
     readonly Label status, stats;
-    readonly CheckBox autoBox;
+    readonly CheckBox autoBox, extensionBox;
     readonly Button undoButton;
     readonly Stack<string> undo = new();
     readonly System.Windows.Forms.Timer statusTimer = new() { Interval = 4500 };
@@ -77,8 +77,22 @@ class PanelForm : Form
             ForeColor = Theme.Teal900, Checked = settings.AutoRinse, Padding = new Padding(12, 0, 0, 0),
         };
         autoBox.CheckedChanged += (_, _) => { settings.AutoRinse = autoBox.Checked; settings.Save(); };
+        extensionBox = new CheckBox
+        {
+            Text = "Ignore browser extension copies", AutoSize = true, Dock = DockStyle.Right,
+            ForeColor = Theme.Teal900, Checked = settings.IgnoreExtensionCopies, Padding = new Padding(12, 0, 0, 0),
+        };
+        new ToolTip().SetToolTip(extensionBox,
+            "Skips anything copied inside a browser extension, such as a password manager's copy button.\n" +
+            "Copies from ordinary web pages are still kept.");
+        extensionBox.CheckedChanged += (_, _) =>
+        {
+            settings.IgnoreExtensionCopies = Clip.IgnoreExtensionCopies = extensionBox.Checked;
+            settings.Save();
+        };
         footer.Controls.Add(status);
         footer.Controls.Add(autoBox);
+        footer.Controls.Add(extensionBox);
 
         // ---------- Body ----------
         var body = new TableLayoutPanel { Dock = DockStyle.Fill, ColumnCount = 2, RowCount = 1, Padding = new Padding(18, 14, 18, 12) };
@@ -156,7 +170,7 @@ class PanelForm : Form
         right.SetColumnSpan(list, 2);
         var privacy = new Label
         {
-            Text = "Kept in memory only, never saved to disk. Items marked private by password managers are skipped.",
+            Text = "Kept in memory only, never saved to disk. Passwords marked private are skipped, and so are copies from browser extensions unless you turn that off.",
             AutoSize = true, MaximumSize = new Size(300, 0), ForeColor = Theme.Muted, Font = Theme.Ui(8.5f),
         };
         right.Controls.Add(privacy, 0, 2);
@@ -183,7 +197,7 @@ class PanelForm : Form
         RefreshHistory();
         RefreshStats();
         var current = Clip.GetText();
-        if (current != null && !Clip.IsMarkedPrivate()) SetEditor(current);
+        if (current != null && !Clip.ShouldIgnore()) SetEditor(current);
     }
 
     // ---------- Building blocks ----------
@@ -334,7 +348,11 @@ class PanelForm : Form
                      $"{settings.TrackersRemoved:N0} tracker{(settings.TrackersRemoved == 1 ? "" : "s")} removed";
     }
 
-    public void SyncSettings() => autoBox.Checked = settings.AutoRinse;
+    public void SyncSettings()
+    {
+        autoBox.Checked = settings.AutoRinse;
+        extensionBox.Checked = settings.IgnoreExtensionCopies;
+    }
 
     void RefreshHistory()
     {

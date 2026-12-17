@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Rinse;
@@ -80,10 +81,106 @@ static class SelfTest
         Check("remove duplicates (case-insensitive)", TextTools.RemoveDuplicateLines("b\na\nb\nA"), "b\r\na");
         Check("remove blank lines", TextTools.RemoveBlankLines("a\n\n  \nb"), "a\r\nb");
 
+        // Private-copy detection. These put test text on the real clipboard the way a password
+        // manager does (raw Win32 calls), then put the previous clipboard text back.
+        // Put the user's clipboard text back afterwards, but never a private or extension copy:
+        // restoring it as plain text would strip the marks that keep it out of clipboard tools.
+        var saved = Clip.IsMarkedPrivate() || Clip.IsFromBrowserExtension() ? null : Clip.GetText();
+        try
+        {
+            string Private(string marker, uint? value)
+            {
+                if (!FakeCopy.Put("not-a-real-password", marker, value)) return "(couldn't set clipboard)";
+                return Clip.IsMarkedPrivate() ? "private" : "public";
+            }
+            Check("plain copy is public", Private(null, null), "public");
+            Check("CanIncludeInClipboardHistory=0 is private (Bitwarden, Dashlane)", Private("CanIncludeInClipboardHistory", 0), "private");
+            Check("CanIncludeInClipboardHistory=1 is public", Private("CanIncludeInClipboardHistory", 1), "public");
+            Check("CanUploadToCloudClipboard=0 is private", Private("CanUploadToCloudClipboard", 0), "private");
+            Check("ExcludeClipboardContentFromMonitorProcessing is private", Private("ExcludeClipboardContentFromMonitorProcessing", null), "private");
+            Check("Clipboard Viewer Ignore is private", Private("Clipboard Viewer Ignore", null), "private");
+            Check("unreadable history marker is private", Private("CanIncludeInClipboardHistory", null), "private");
+
+            // Browser-extension copies: Chromium stores the source URL as UTF-8, Firefox as UTF-16.
+            string FromSource(string format, byte[] url, bool optionOn)
+            {
+                if (!FakeCopy.PutBytes("not-a-real-password", format, url)) return "(couldn't set clipboard)";
+                Clip.IgnoreExtensionCopies = optionOn;
+                try { return Clip.ShouldIgnore() ? "ignored" : "kept"; }
+                finally { Clip.IgnoreExtensionCopies = true; }
+            }
+            byte[] Utf8(string u) => Encoding.UTF8.GetBytes(u + "\0");
+            byte[] Utf16(string u) => Encoding.Unicode.GetBytes(u + "\0");
+            const string chromium = "Chromium internal source URL";
+            const string bitwarden = "chrome-extension://nngceckbapebfimnlniiiahkandclblb/popup/index.html#/tabs/vault";
+            Check("Bitwarden extension copy is ignored", FromSource(chromium, Utf8(bitwarden), true), "ignored");
+            Check("extension copy kept when option is off", FromSource(chromium, Utf8(bitwarden), false), "kept");
+            Check("copy from a normal web page is kept", FromSource(chromium, Utf8("https://example.com/page"), true), "kept");
+            Check("page URL that merely mentions an extension is kept",
+                FromSource(chromium, Utf8("https://example.com/?next=chrome-extension://abc"), true), "kept");
+            Check("Edge-style extension:// copy is ignored", FromSource(chromium, Utf8("extension://abc/popup.html"), true), "ignored");
+            Check("Firefox extension copy is ignored",
+                FromSource("text/x-moz-url-priv", Utf16("moz-extension://1234-abcd/popup/index.html"), true), "ignored");
+            Check("Firefox page copy is kept", FromSource("text/x-moz-url-priv", Utf16("https://example.com/"), true), "kept");
+        }
+        finally
+        {
+            if (saved != null) Clip.SetText(saved); else FakeCopy.Put(null, null, null);
+        }
+
         report.Insert(0, $"Rinse self-test: {pass} passed, {fail} failed{Environment.NewLine}{Environment.NewLine}");
         File.WriteAllText(outPath, report.ToString());
         return fail == 0 ? 0 : 1;
     }
 
     static string Show(string s) => s == null ? "(null)" : s.Replace("\r", "\\r").Replace("\n", "\\n");
+}
+
+/// <summary>Copies text with an optional marker format, using the same Win32 calls password managers use.</summary>
+static class FakeCopy
+{
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)] static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll")] static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern bool EmptyClipboard();
+    [DllImport("user32.dll")] static extern IntPtr SetClipboardData(uint format, IntPtr h);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalAlloc(uint flags, UIntPtr bytes);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+    const uint CF_UNICODETEXT = 13, GMEM_MOVEABLE = 2;
+
+    /// <param name="value">DWORD to store in the marker; null stores a 1-byte marker (present, but not a readable DWORD).</param>
+    public static bool Put(string text, string marker, uint? value) =>
+        PutBytes(text, marker, marker == null ? null : value is uint v ? BitConverter.GetBytes(v) : new byte[] { 1 });
+
+    public static bool PutBytes(string text, string marker, byte[] payload)
+    {
+        using var owner = new OwnerWindow();
+        for (int i = 0; i < 10 && !OpenClipboard(owner.Handle); i++) Thread.Sleep(40);
+        try
+        {
+            if (!EmptyClipboard()) return false;
+            if (text != null) SetClipboardData(CF_UNICODETEXT, Alloc(Encoding.Unicode.GetBytes(text + "\0")));
+            if (marker != null)
+                SetClipboardData(RegisterClipboardFormat(marker),
+                    Alloc(payload));
+            return true;
+        }
+        finally { CloseClipboard(); }
+    }
+
+    static IntPtr Alloc(byte[] bytes)
+    {
+        var h = GlobalAlloc(GMEM_MOVEABLE, (UIntPtr)bytes.Length);
+        var p = GlobalLock(h);
+        Marshal.Copy(bytes, 0, p, bytes.Length);
+        GlobalUnlock(h);
+        return h;
+    }
+
+    sealed class OwnerWindow : NativeWindow, IDisposable
+    {
+        public OwnerWindow() => CreateHandle(new CreateParams());
+        public void Dispose() => DestroyHandle();
+    }
 }

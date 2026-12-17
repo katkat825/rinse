@@ -26,20 +26,120 @@ static class Clip
         catch (ExternalException) { return false; }
     }
 
+    [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern uint RegisterClipboardFormat(string name);
+    [DllImport("user32.dll")] static extern bool IsClipboardFormatAvailable(uint format);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool OpenClipboard(IntPtr owner);
+    [DllImport("user32.dll")] static extern bool CloseClipboard();
+    [DllImport("user32.dll")] static extern IntPtr GetClipboardData(uint format);
+    [DllImport("kernel32.dll")] static extern IntPtr GlobalLock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern bool GlobalUnlock(IntPtr h);
+    [DllImport("kernel32.dll")] static extern UIntPtr GlobalSize(IntPtr h);
+
+    // Present at all = keep out (KeePass, 1Password, older tools).
+    static readonly uint[] presenceMarkers =
+    {
+        RegisterClipboardFormat("ExcludeClipboardContentFromMonitorProcessing"),
+        RegisterClipboardFormat("Clipboard Viewer Ignore"),
+    };
+    // Windows' own clipboard-history markers: a DWORD of 0 means "don't keep this".
+    // This is what Bitwarden, Dashlane and others set so Win+V skips passwords.
+    static readonly uint[] zeroMeansPrivate =
+    {
+        RegisterClipboardFormat("CanIncludeInClipboardHistory"),
+        RegisterClipboardFormat("CanUploadToCloudClipboard"),
+    };
+
     /// <summary>
-    /// Password managers mark secrets with these formats so clipboard tools leave them alone. We do.
+    /// True when the app that copied this marked it as private (passwords and other secrets).
+    /// If a marker is there but can't be read, we treat it as private: skipping one item is harmless,
+    /// keeping a password is not.
     /// </summary>
     public static bool IsMarkedPrivate()
     {
-        try
+        foreach (var f in presenceMarkers)
+            if (f != 0 && IsClipboardFormatAvailable(f)) return true;
+
+        var present = zeroMeansPrivate.Where(f => f != 0 && IsClipboardFormatAvailable(f)).ToArray();
+        if (present.Length == 0) return false;
+
+        for (int attempt = 0; attempt < 6; attempt++)
         {
-            var d = Clipboard.GetDataObject();
-            if (d == null) return false;
-            var formats = d.GetFormats(false);
-            return formats.Contains("ExcludeClipboardContentFromMonitorProcessing")
-                || formats.Contains("Clipboard Viewer Ignore");
+            if (!OpenClipboard(IntPtr.Zero)) { Thread.Sleep(40); continue; }
+            try
+            {
+                foreach (var f in present)
+                    if (ReadDword(f) is not uint v || v == 0) return true;
+                return false;
+            }
+            finally { CloseClipboard(); }
         }
-        catch { return false; }
+        return true; // couldn't open the clipboard to check: play it safe
+    }
+
+    /// <summary>Set from settings. When on, anything copied from a browser extension is skipped.</summary>
+    public static bool IgnoreExtensionCopies { get; set; } = true;
+
+    /// <summary>The one check every caller uses: should Rinse leave the current clipboard alone?</summary>
+    public static bool ShouldIgnore() => IsMarkedPrivate() || (IgnoreExtensionCopies && IsFromBrowserExtension());
+
+    // Chromium browsers (Chrome, Edge, Brave, Vivaldi, Opera) record which page or extension
+    // made the copy. Firefox does the same with its own format.
+    static readonly uint[] sourceUrlFormats =
+    {
+        RegisterClipboardFormat("Chromium internal source URL"),
+        RegisterClipboardFormat("text/x-moz-url-priv"),
+    };
+    static readonly string[] extensionSchemes = { "chrome-extension://", "extension://", "moz-extension://" };
+
+    /// <summary>
+    /// True when a browser extension made the copy, like the Bitwarden or Dashlane extension's copy button.
+    /// Extensions don't mark passwords as private, so this is the only way to tell.
+    /// </summary>
+    public static bool IsFromBrowserExtension()
+    {
+        var present = sourceUrlFormats.Where(f => f != 0 && IsClipboardFormatAvailable(f)).ToArray();
+        if (present.Length == 0) return false;
+
+        for (int attempt = 0; attempt < 6; attempt++)
+        {
+            if (!OpenClipboard(IntPtr.Zero)) { Thread.Sleep(40); continue; }
+            try { return present.Any(f => IsExtensionUrl(ReadBytes(f))); }
+            finally { CloseClipboard(); }
+        }
+        return false; // couldn't check; the password-manager markers still apply
+    }
+
+    /// <summary>Accepts the URL as UTF-8 (Chromium) or UTF-16 (Firefox).</summary>
+    internal static bool IsExtensionUrl(byte[] bytes)
+    {
+        if (bytes == null || bytes.Length == 0) return false;
+        foreach (var enc in new[] { System.Text.Encoding.UTF8, System.Text.Encoding.Unicode })
+        {
+            var url = enc.GetString(bytes).TrimStart('﻿', ' ', '\t', '\r', '\n');
+            if (extensionSchemes.Any(s => url.StartsWith(s, StringComparison.OrdinalIgnoreCase))) return true;
+        }
+        return false;
+    }
+
+    static byte[] ReadBytes(uint format)
+    {
+        var h = GetClipboardData(format);
+        if (h == IntPtr.Zero) return null;
+        var size = (int)Math.Min(GlobalSize(h).ToUInt64(), 64 * 1024);
+        var p = GlobalLock(h);
+        if (p == IntPtr.Zero) return null;
+        try { var b = new byte[size]; Marshal.Copy(p, b, 0, size); return b; }
+        finally { GlobalUnlock(h); }
+    }
+
+    static uint? ReadDword(uint format)
+    {
+        var h = GetClipboardData(format);
+        if (h == IntPtr.Zero || GlobalSize(h).ToUInt64() < 4) return null;
+        var p = GlobalLock(h);
+        if (p == IntPtr.Zero) return null;
+        try { return (uint)Marshal.ReadInt32(p); }
+        finally { GlobalUnlock(h); }
     }
 }
 

@@ -4,7 +4,7 @@
 
 Rinse is a small Windows tray app. It cleans up links as you copy them and gives you one-click fixes for messy text. It runs entirely on your computer: no accounts, no network, no telemetry.
 
-![The Rinse panel: the current clipboard text on the left, one-click Clean, Case and Lines tools below it, and a list of recent copies on the right](rinse-screenshot.png)
+![The Rinse panel: the current clipboard text on the left, one-click Clean, Case and Lines tools below it, a list of recent copies on the right, and the Auto-rinse and Ignore browser extension copies checkboxes at the bottom](rinse-screenshot.png)
 
 ## What it does
 
@@ -42,12 +42,16 @@ Press **Win+Alt+V** (or click the tray icon) to open the panel. Every tool puts 
 
 Shortcuts: **Ctrl+Enter** copies the text, **Esc** closes the panel.
 
+The checkboxes at the bottom of the panel turn **Auto-rinse copied links** and **Ignore browser extension copies** on or off.
+
 The panel also shows your last 25 copies so you can put an older one back on the clipboard.
 
 ## Privacy
 
 - Recent copies are kept in memory only and are never written to disk. They're gone when Rinse quits.
 - Anything a password manager marks as private on the clipboard is ignored completely.
+- Anything copied from a browser extension is ignored too, on by default. Password manager extensions (Bitwarden, Dashlane and others) don't mark passwords as private, so Rinse skips every copy made inside an extension in Chrome, Edge, Brave, Firefox and other browsers. Copies from ordinary web pages are kept. Turn this off with **Ignore browser extension copies** at the bottom of the panel, or from the tray menu.
+  - One case this can't catch: if a password manager shows its copy button inside the web page you're on (an autofill menu, say), the copy looks like it came from that page, so Rinse keeps it.
 - Rinse makes no network requests.
 - The only things it saves are its settings and your "links rinsed" counter, in `%AppData%\Rinse\settings.json`.
 
@@ -67,6 +71,7 @@ There's no installer. To remove Rinse: turn off **Start with Windows** if you tu
 - **Undo last rinse:** puts the original, uncleaned link back on the clipboard.
 - **Auto-rinse copied links:** turns automatic link cleaning on or off.
 - **Show a notice when a link is rinsed:** turns the notifications on or off.
+- **Ignore copies from browser extensions:** on by default. Skips anything copied inside a browser extension, such as a password manager's copy button.
 - **Start with Windows:** off by default. When you turn it on, Rinse adds itself to `HKCU\Software\Microsoft\Windows\CurrentVersion\Run`, and removes that entry when you turn it off.
 - **Quit Rinse.**
 
@@ -87,13 +92,15 @@ The finished app is written to `app\Rinse.exe`. `build.cmd` also runs the self-t
 
 ### Self-tests
 
-The link-cleaning and text tools have built-in tests:
+The link-cleaning, text tools and private-copy detection have built-in tests:
 
 ```
 app\Rinse.exe --selftest results.txt
 ```
 
 The exit code is 0 when every test passes.
+
+The private-copy tests use your real clipboard. Afterwards, Rinse puts back the text you had copied, unless it was a password-manager or browser-extension copy: then the clipboard is left empty, because putting it back would strip the marks that keep it out of clipboard tools.
 
 ### Project layout
 
